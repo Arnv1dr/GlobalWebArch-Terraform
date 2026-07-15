@@ -1,75 +1,54 @@
-
-
 variable "region" {
   type        = string
-  description = "AWS region to deploy into"
-  default     = "us-east-1"
+  description = "AWS region in which the regional resources are created."
 }
 
 variable "project_name" {
   type        = string
-  description = "Name prefix for resources"
-  default     = "globalwebarch-demo"
+  description = "Short lowercase name used as a prefix for AWS resources."
+
+  validation {
+    condition     = can(regex("^[a-z0-9-]{3,20}$", var.project_name))
+    error_message = "project_name must contain 3-20 lowercase letters, numbers, or hyphens."
+  }
 }
 
 variable "vpc_cidr" {
-  type    = string
-  default = "10.0.0.0/16"
+  type        = string
+  description = "CIDR block for the project VPC."
 }
 
 variable "public_subnets_cidr" {
-  type    = list(string)
-  description = "List of public subnets CIDRs (one per AZ)"
-  default     = ["10.0.1.0/24", "10.0.2.0/24"]
-}
+  type        = list(string)
+  description = "CIDR blocks for at least two public subnets in separate Availability Zones."
 
-variable "private_subnets_cidr" {
-  type    = list(string)
-  description = "List of private subnets CIDRs (one per AZ)"
-  default     = ["10.0.11.0/24", "10.0.12.0/24"]
-}
-
-variable "ami" {
-  type        = string
-  description = "AMI ID for EC2 web servers (Linux)"
-  default     = "ami-09d3b3274b6c5d4aa"  # valid for us-east-1
+  validation {
+    condition     = length(var.public_subnets_cidr) >= 2
+    error_message = "At least two public subnet CIDR blocks are required for high availability."
+  }
 }
 
 variable "instance_type" {
   type        = string
-  description = "EC2 instance type for web servers"
-  default     = "t3.micro"
-}
-
-variable "key_pair_name" {
-  type        = string
-  description = "Existing EC2 Key Pair name for SSH (optional)"
-  default     = ""
+  description = "EC2 instance type used by the Auto Scaling Group."
 }
 
 variable "min_size" {
-  type    = number
-  default = 1
-}
+  type        = number
+  description = "Minimum number of EC2 instances maintained by the Auto Scaling Group."
 
-variable "max_size" {
-  type    = number
-  default = 3
+  validation {
+    condition     = var.min_size >= 2
+    error_message = "min_size must be at least 2 to maintain backend capacity across two Availability Zones."
+  }
 }
 
 variable "desired_capacity" {
-  type    = number
-  default = 1
+  type        = number
+  description = "Initial number of EC2 instances created by the Auto Scaling Group."
 }
 
-variable "domain_name" {
-  type        = string
-  description = "Optional domain name to register in Route53 or to map CloudFront"
-  default     = ""
-}
-
-variable "hosted_zone_id" {
-  type        = string
-  description = "Route53 Hosted Zone ID for domain_name (if using Route53)"
-  default     = ""
+variable "max_size" {
+  type        = number
+  description = "Maximum number of EC2 instances allowed in the Auto Scaling Group."
 }

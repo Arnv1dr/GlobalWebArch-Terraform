@@ -1,24 +1,24 @@
-
-
-# unique suffix for bucket
-resource "random_id" "bucket_id" {
+resource "random_id" "bucket_suffix" {
   byte_length = 4
 }
 
-# Private S3 bucket (no ACLs used)
 resource "aws_s3_bucket" "static" {
-  bucket = "${var.project_name}-static-${random_id.bucket_id.hex}"
+  bucket = "${var.project_name}-static-${random_id.bucket_suffix.hex}"
 
-  # Using block-level enforcement of public access rather than object ACLs
-  # in order to avoid ACL-related deprecation and to keep the bucket private.
-  # User should not set website{} block if served via CloudFront (not required).
   tags = {
     Name = "${var.project_name}-static"
   }
 }
 
-# Block public access at bucket level
-resource "aws_s3_bucket_public_access_block" "static_block" {
+resource "aws_s3_bucket_ownership_controls" "static" {
+  bucket = aws_s3_bucket.static.id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "static" {
   bucket = aws_s3_bucket.static.id
 
   block_public_acls       = true
@@ -27,84 +27,116 @@ resource "aws_s3_bucket_public_access_block" "static_block" {
   restrict_public_buckets = true
 }
 
-# Simple index.html file stored in S3 as an object (private)
-resource "aws_s3_bucket_object" "index" {
-  bucket       = aws_s3_bucket.static.id
-  key          = "index.html"
-  content      = "<html><body><h1>Hello from GlobalWebArch (CloudFront + S3)</h1></body></html>"
-  content_type = "text/html"
-  # omit deprecated object ACL usage; bucket is private and CloudFront OAC + bucket policy grant access
-}
+resource "aws_s3_bucket_server_side_encryption_configuration" "static" {
+  bucket = aws_s3_bucket.static.id
 
-# CloudFront Origin Access Control (newer alternative to OAI)
-resource "aws_cloudfront_origin_access_control" "oac" {
-  name                             = "${var.project_name}-oac"
-  description                      = "OAC for CloudFront -> S3"
-  origin_access_control_origin_type = "s3"      # required
-  signing_protocol                 = "sigv4"   # required
-  signing_behavior                 = "always"  # required
-}
-
-# S3 bucket policy: allow CloudFront (via OAC) to GetObject from the bucket
-# Note: CloudFront OAC uses a service principal which is not directly exposed as a single canonical ARN like OAI.
-# Instead, CloudFront signs requests using SigV4; we create a condition that allows GetObject from CloudFront by
-# matching the AWS:SourceArn for the distribution in a more specific implementation. For simplicity we allow
-# the CloudFront service principal with a condition on source ARN when we know the distribution. Here we keep
-# a conservative policy allowing CloudFront (service) to GetObject when requests are signed. In a production
-# setup the user can further scope the policy to the distribution's ARN.
-data "aws_iam_policy_document" "s3_allow_cloudfront" {
-  statement {
-    sid    = "AllowCloudFrontServicePrincipalRead"
-    effect = "Allow"
-
-    principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
     }
-
-    actions = [
-      "s3:GetObject"
-    ]
-
-    resources = [
-      "${aws_s3_bucket.static.arn}/*"
-    ]
   }
 }
 
-resource "aws_s3_bucket_policy" "static_policy" {
-  bucket = aws_s3_bucket.static.id
-  policy = data.aws_iam_policy_document.s3_allow_cloudfront.json
+resource "aws_s3_object" "index" {
+  bucket       = aws_s3_bucket.static.id
+  key          = "index.html"
+  content_type = "text/html"
+
+  content = <<-HTML
+    <!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>GlobalWebArch</title>
+      </head>
+      <body>
+        <main>
+          <h1>Hello from GlobalWebArch</h1>
+          <p>This static page is stored in Amazon S3 and delivered through CloudFront.</p>
+          <p><a href="/backend/index.html">Open the autoscaling EC2 backend</a></p>
+        </main>
+      </body>
+    </html>
+  HTML
+
+  depends_on = [
+    aws_s3_bucket_ownership_controls.static,
+    aws_s3_bucket_public_access_block.static,
+    aws_s3_bucket_server_side_encryption_configuration.static
+  ]
 }
 
-# CloudFront distribution with S3 origin and OAC
+resource "aws_cloudfront_origin_access_control" "s3" {
+  name                              = "${var.project_name}-s3-oac"
+  description                       = "Signed CloudFront access to the private S3 origin"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
 resource "aws_cloudfront_distribution" "cdn" {
   enabled             = true
   is_ipv6_enabled     = true
   default_root_object = "index.html"
+  price_class         = "PriceClass_All"
 
   origin {
-    domain_name = aws_s3_bucket.static.bucket_regional_domain_name
-    origin_id   = "s3-${aws_s3_bucket.static.id}"
+    domain_name              = aws_s3_bucket.static.bucket_regional_domain_name
+    origin_id                = "s3-static-origin"
+    origin_access_control_id = aws_cloudfront_origin_access_control.s3.id
+  }
 
-    origin_access_control_id = aws_cloudfront_origin_access_control.oac.id
+  # The ALB origin implements the dynamic/backend path shown in the conception diagram.
+  origin {
+    domain_name = aws_lb.alb.dns_name
+    origin_id   = "alb-backend-origin"
+
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "http-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
   }
 
   default_cache_behavior {
-    target_origin_id       = "s3-${aws_s3_bucket.static.id}"
+    target_origin_id       = "s3-static-origin"
     viewer_protocol_policy = "redirect-to-https"
     allowed_methods        = ["GET", "HEAD"]
     cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    min_ttl                = 0
+    default_ttl            = 3600
+    max_ttl                = 86400
 
-    # forwarded_values needs cookies block (even if the user does not forward cookies)
     forwarded_values {
       query_string = false
+
       cookies {
         forward = "none"
       }
     }
+  }
 
-    # user should keep minimal caching settings here and extend if needed
+  ordered_cache_behavior {
+    path_pattern           = "/backend/*"
+    target_origin_id       = "alb-backend-origin"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+    min_ttl                = 0
+    default_ttl            = 0
+    max_ttl                = 0
+
+    forwarded_values {
+      query_string = true
+
+      cookies {
+        forward = "all"
+      }
+    }
   }
 
   restrictions {
@@ -113,7 +145,6 @@ resource "aws_cloudfront_distribution" "cdn" {
     }
   }
 
-  # User should use the default CloudFront certificate for the *.cloudfront.net domain.
   viewer_certificate {
     cloudfront_default_certificate = true
   }
@@ -121,4 +152,30 @@ resource "aws_cloudfront_distribution" "cdn" {
   tags = {
     Name = "${var.project_name}-cdn"
   }
+}
+
+data "aws_iam_policy_document" "cloudfront_s3_read" {
+  statement {
+    sid     = "AllowSpecificCloudFrontDistribution"
+    effect  = "Allow"
+    actions = ["s3:GetObject"]
+
+    resources = ["${aws_s3_bucket.static.arn}/*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["cloudfront.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "AWS:SourceArn"
+      values   = [aws_cloudfront_distribution.cdn.arn]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "cloudfront" {
+  bucket = aws_s3_bucket.static.id
+  policy = data.aws_iam_policy_document.cloudfront_s3_read.json
 }

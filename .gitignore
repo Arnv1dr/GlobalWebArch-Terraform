@@ -1,22 +1,27 @@
-# Terraform local files
+# Terraform working directory
 .terraform/
+
+# Terraform state and plan files
 *.tfstate
 *.tfstate.*
 *.tfplan
+
+# Terraform crash logs
 crash.log
 crash.*.log
 
-# Terraform variable files that may contain secrets
-*.auto.tfvars
-*.auto.tfvars.json
+# Local credentials and environment-specific secrets
+.env
+*.pem
+*.key
 
-# Optional: ignore local override files
+# Optional local override files
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
 
-# OS / editor files
+# Editor / OS files
+.vscode/
 .DS_Store
 Thumbs.db
-.vscode/

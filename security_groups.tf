@@ -1,62 +1,51 @@
-# ALB Security Group - allow HTTP/HTTPS from Internet
-resource "aws_security_group" "alb_sg" {
+resource "aws_security_group" "alb" {
   name        = "${var.project_name}-alb-sg"
-  description = "Allow HTTP/HTTPS from the world"
+  description = "Allows HTTP origin traffic from CloudFront only."
   vpc_id      = aws_vpc.this.id
 
-  ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+  tags = {
+    Name = "${var.project_name}-alb-sg"
   }
-
-  ingress {
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  tags = { Name = "${var.project_name}-alb-sg" }
 }
 
-# Web server Security Group - allow traffic from ALB only and SSH from your IP (optional)
-resource "aws_security_group" "web_sg" {
+resource "aws_vpc_security_group_ingress_rule" "alb_http_from_cloudfront" {
+  security_group_id = aws_security_group.alb.id
+  description       = "HTTP from CloudFront origin-facing servers"
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_origin.id
+  from_port         = 80
+  to_port           = 80
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "alb_all_outbound" {
+  security_group_id = aws_security_group.alb.id
+  description       = "Allow the ALB to reach registered targets"
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "-1"
+}
+
+resource "aws_security_group" "web" {
   name        = "${var.project_name}-web-sg"
-  description = "Allow traffic from ALB and optional SSH"
+  description = "Allows HTTP only from the Application Load Balancer."
   vpc_id      = aws_vpc.this.id
 
-  ingress {
-    from_port       = 80
-    to_port         = 80
-    protocol        = "tcp"
-    security_groups = [aws_security_group.alb_sg.id]
-    description     = "Allow HTTP from ALB"
+  tags = {
+    Name = "${var.project_name}-web-sg"
   }
+}
 
-  # SSH - optional: restrict to the users IP
-  ingress {
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"] # change to users IP e.g. "1.2.3.4/32"
-    description = "SSH for admin (restrict this in prod)"
-  }
+resource "aws_vpc_security_group_ingress_rule" "web_http_from_alb" {
+  security_group_id            = aws_security_group.web.id
+  description                  = "HTTP from the Application Load Balancer"
+  referenced_security_group_id = aws_security_group.alb.id
+  from_port                    = 80
+  to_port                      = 80
+  ip_protocol                  = "tcp"
+}
 
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  tags = { Name = "${var.project_name}-web-sg" }
+resource "aws_vpc_security_group_egress_rule" "web_all_outbound" {
+  security_group_id = aws_security_group.web.id
+  description       = "Allow package installation and AWS service access"
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "-1"
 }

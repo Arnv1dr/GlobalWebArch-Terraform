@@ -1,0 +1,10 @@
+# Terraform and cross-platform text files
+*.tf text eol=lf
+*.tfvars text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+.gitignore text eol=lf
+.terraform.lock.hcl text eol=lf
+
+# Windows PowerShell script
+*.ps1 text eol=crlf
